@@ -1,0 +1,129 @@
+name: Clearfood - indexer et tester
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      max:
+        description: "Nombre de nouveaux produits"
+        default: "100"
+      actualiser:
+        description: "Actualiser aussi les produits existants"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency: clearfood
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      site: ${{ steps.site.outputs.ok }}
+    defaults:
+      run:
+        working-directory: clearfood/server
+    env:
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+    steps:
+      - uses: actions/checkout@v7
+      - name: Vérifier les fichiers et le secret
+        working-directory: .
+        env:
+          CONTACT: ${{ secrets.CONTACT }}
+        run: |
+          shopt -s nullglob; z=(Clearfood*.zip)
+          [ ${#z[@]} -eq 1 ] || { echo "::error::Il faut exactement un fichier clearfood.zip à la racine"; exit 1; }
+          [[ "$CONTACT" == *@*.* ]] || { echo "::error::Secret CONTACT absent ou invalide"; exit 1; }
+          unzip -oq "${z[0]}"
+          [ -f clearfood/server/package-lock.json ] || { echo "::error::Le ZIP ne contient pas le dossier clearfood/ attendu"; exit 1; }
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+      - run: npm test
+      - name: Reprendre l'index précédent
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=index-clearfood&per_page=30" --jq '[.artifacts[]|select(.expired==false)][0].workflow_run.id // empty')
+          if [ -n "$run" ]; then
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n index-clearfood -D .
+            [ -s index.jsonl ] || { echo "::error::Sauvegarde de l'index illisible"; exit 1; }
+            echo "Index repris : $(wc -l < index.jsonl) lignes"
+          else
+            echo "Premier lancement : aucun index précédent"
+          fi
+      - name: Indexer
+        env:
+          CONTACT: ${{ secrets.CONTACT }}
+          MAX: ${{ inputs.max || '100' }}
+          REFRESH: ${{ inputs.actualiser && '1' || '0' }}
+          MAX_MINUTES: "45"
+        run: npm run index
+      - name: Évaluer les photos
+        if: ${{ !cancelled() }}
+        run: |
+          [ -s index.jsonl ] || exit 0
+          LIMIT=100000 node server.js &
+          trap "kill $!" EXIT
+          for i in $(seq 120); do curl -sf localhost:8787/health && break; sleep 1; done
+          EVAL_DIR=../.. node evaluate.js
+      - name: Construire le site et le catalogue
+        id: site
+        if: ${{ !cancelled() }}
+        run: |
+          [ -s index.jsonl ] || exit 0
+          node publish.js
+          echo "ok=1" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v5
+        if: ${{ !cancelled() && steps.site.outputs.ok == '1' }}
+        with:
+          path: site
+      - name: Résumé
+        if: always()
+        working-directory: .
+        run: |
+          d=clearfood/server
+          mkdir -p "$d"
+          [ -f "$d/report.json" ] || echo '{"arret":"indexation non lancée : voir l’étape rouge","nouveaux":0}' > "$d/report.json"
+          if [ -f "$d/summary.js" ] && (cd "$d" && node summary.js); then cat "$d/resume.md" >> "$GITHUB_STEP_SUMMARY"
+          else { echo "# Échec avant l'indexation"; cat "$d/report.json"; } | tee "$d/resume.md" >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Sauvegarder l'index
+        uses: actions/upload-artifact@v7
+        if: always() && hashFiles('clearfood/server/index.jsonl') != ''
+        with:
+          name: index-clearfood
+          path: clearfood/server/index.jsonl
+          retention-days: 90
+      - name: Publier les résultats
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: resultats-clearfood
+          path: |
+            clearfood/server/report.json
+            clearfood/server/evaluation.json
+            clearfood/server/catalogue.html
+            clearfood/server/resume.md
+          retention-days: 90
+          if-no-files-found: warn
+  publier:
+    needs: test
+    if: ${{ !cancelled() && needs.test.outputs.site == '1' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v5
+      - name: Vérifier que le catalogue est en ligne
+        run: |
+          for i in $(seq 12); do m=$(curl -sf "${{ steps.d.outputs.page_url }}catalogue/manifest.json") && break; sleep 10; done
+          echo "Catalogue en ligne : $(echo "$m" | jq .count) produits — ${{ steps.d.outputs.page_url }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$(echo "$m" | jq .count)" -gt 0 ]
