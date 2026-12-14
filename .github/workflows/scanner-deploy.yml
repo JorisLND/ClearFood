@@ -1,58 +1,43 @@
 name: ClearFood - publier le scanner sans réindexer
-
-"on":
+on:
   workflow_dispatch:
-
 permissions:
   contents: read
   pages: write
   id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: true
-
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
       - uses: actions/checkout@v4
-
-      - name: Extraire le projet
+      - name: Vérifier et extraire le projet
         run: |
           shopt -s nullglob
-          z=(Clearfood.zip clearfood.zip)
-          [ "${#z[@]}" -eq 1 ] || {
-            echo "ZIP absent ou doublon"
-            exit 1
-          }
+          z=(clearfood*.zip)
+          [ ${#z[@]} -eq 1 ] || { echo "Il faut exactement un ZIP clearfood à la racine"; exit 1; }
           unzip -oq "${z[0]}"
-          test -f clearfood/live.html
-          test -f clearfood/match.js
-
-      - name: Récupérer le catalogue existant
+          [ -f clearfood/live.html ]
+          [ -f clearfood/match.js ]
+      - name: Conserver le catalogue déjà publié
         run: |
+          set -euo pipefail
+          base="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
           mkdir -p clearfood/catalogue
-          BASE="https://jorislnd.github.io/ClearFood"
-          curl -fL "$BASE/catalogue/manifest.json" \
-            -o clearfood/catalogue/manifest.json
-          for f in $(jq -r '.shards[].file' clearfood/catalogue/manifest.json); do
-            curl -fL "$BASE/catalogue/$f" \
-              -o "clearfood/catalogue/$f"
-          done
-          echo "Catalogue existant récupéré."
-
+          curl --fail --silent --show-error "$base/catalogue/manifest.json" -o clearfood/catalogue/manifest.json
+          jq -e '.schema == 1 and (.shards | length > 0)' clearfood/catalogue/manifest.json >/dev/null
+          while IFS= read -r file; do
+            case "$file" in
+              ''|*..*|/*) echo "Nom de shard invalide : $file"; exit 1 ;;
+            esac
+            curl --fail --silent --show-error "$base/catalogue/$file" -o "clearfood/catalogue/$file"
+          done < <(jq -r '.shards[].file' clearfood/catalogue/manifest.json)
+          echo "Catalogue conservé : $(jq -r '.count' clearfood/catalogue/manifest.json) produits"
       - uses: actions/configure-pages@v5
-
       - uses: actions/upload-pages-artifact@v3
         with:
           path: clearfood
-
-      - name: Publier
-        id: deployment
-        uses: actions/deploy-pages@v4
-        
+      - uses: actions/deploy-pages@v4
+      
