@@ -1,1 +1,42 @@
 
+
+name: ClearFood - publier le scanner
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extraire le projet
+        run: |
+          shopt -s nullglob
+          z=(Clearfood.zip clearfood.zip)
+          [ "${#z[@]}" -eq 1 ] || {
+            echo "ZIP absent ou doublon"
+            exit 1
+          }
+          unzip -oq "${z[0]}"
+          test -f clearfood/live.html
+          test -f clearfood/match.js
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: clearfood
+
+      - uses: actions/deploy-pages@v4
+      
