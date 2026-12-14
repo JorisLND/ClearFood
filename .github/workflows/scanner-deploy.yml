@@ -1,6 +1,5 @@
 
-
-name: ClearFood - publier le scanner
+name: ClearFood - publier le scanner sans réindexer
 
 on:
   workflow_dispatch:
@@ -17,6 +16,10 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
     steps:
       - uses: actions/checkout@v4
 
@@ -32,11 +35,25 @@ jobs:
           test -f clearfood/live.html
           test -f clearfood/match.js
 
+      - name: Récupérer le catalogue existant
+        run: |
+          mkdir -p clearfood/catalogue
+          BASE="https://jorislnd.github.io/ClearFood"
+          curl -fL "$BASE/catalogue/manifest.json" \
+            -o clearfood/catalogue/manifest.json
+          for f in $(jq -r '.shards[].file' clearfood/catalogue/manifest.json); do
+            curl -fL "$BASE/catalogue/$f" \
+              -o "clearfood/catalogue/$f"
+          done
+          echo "Catalogue existant récupéré."
+
       - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v3
         with:
           path: clearfood
 
-      - uses: actions/deploy-pages@v4
-      
+      - name: Publier
+        id: deployment
+        uses: actions/deploy-pages@v4
+        
