@@ -16,7 +16,7 @@ jobs:
       - name: Vérifier et extraire le projet
         run: |
           shopt -s nullglob
-          z=(clearfood*.zip)
+          z=([cC]lear[fF]ood*.zip)
           [ ${#z[@]} -eq 1 ] || { echo "Il faut exactement un ZIP clearfood à la racine"; exit 1; }
           unzip -oq "${z[0]}"
           [ -f clearfood/live.html ]
@@ -40,4 +40,4 @@ jobs:
         with:
           path: clearfood
       - uses: actions/deploy-pages@v4
-      
+
