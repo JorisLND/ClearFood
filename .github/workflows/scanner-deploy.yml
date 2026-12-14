@@ -1,7 +1,6 @@
-
 name: ClearFood - publier le scanner sans réindexer
 
-on:
+"on":
   workflow_dispatch:
 
 permissions:
